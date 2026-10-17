@@ -1,151 +1,21 @@
+// ignore_for_file: constant_identifier_names
+
 import 'dart:ffi';
-import 'dart:io';
 import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 import 'unrar_exception.dart';
 import 'archive_entry.dart';
 import 'unrar_bindings.dart' as bindings;
 
+/// Native signature of `UNRARCALLBACK` from dll.hpp.
+typedef _UnrarCallback =
+    Int Function(UnsignedInt msg, IntPtr userData, IntPtr p1, IntPtr p2);
+
 /// High-level interface for extracting RAR archives.
+///
+/// The native library is bundled by the package's build hook and bound with
+/// `@Native`, so it is resolved by the Dart/Flutter native assets system.
 class UnrarExtractor {
-  static DynamicLibrary? _dylib;
-
-  static DynamicLibrary get _lib {
-    if (_dylib != null) return _dylib!;
-
-    // Try multiple paths to find the library. This covers common layouts:
-    // - .dart_tool/lib next to the app
-    // - current working directory
-    // - alongside the executable
-    // - bundle layout: ../lib relative to the executable (dart compile exe)
-    // - directory of Platform.script (useful during tests)
-    // - override via UNRAR_LIBRARY_PATH env var
-    final possiblePaths = <String>[];
-    void addPath(String path) {
-      if (!possiblePaths.contains(path)) possiblePaths.add(path);
-    }
-
-    final libName = _libraryFileName();
-
-    // Env override: exact file or directory
-    final envPath = Platform.environment['UNRAR_LIBRARY_PATH'];
-    if (envPath != null && envPath.isNotEmpty) {
-      final envAsDir = Directory(envPath);
-      addPath(envAsDir.existsSync() ? _join(envAsDir.path, libName) : envPath);
-    }
-
-    // Default working dir locations
-    addPath(_join('.dart_tool/lib', libName));
-    addPath(libName);
-
-    // Resolved executable (dart or compiled binary)
-    final exeDir = File(Platform.resolvedExecutable).parent.path;
-    addPath(_join(exeDir, libName));
-    // Bundle layout: build/bundle/bin/<exe>, build/bundle/lib/<lib>
-    addPath(_join(_join(exeDir, '..'), _join('lib', libName)));
-
-    // Location of the running script (tests / `dart run`)
-    if (Platform.script.isScheme('file')) {
-      final scriptDir = File(Platform.script.toFilePath()).parent.path;
-      addPath(_join(scriptDir, libName));
-      addPath(_join(_join(scriptDir, '..'), _join('lib', libName)));
-    }
-
-    final attempted = <String>[];
-    final errors = <String>[];
-    for (final path in possiblePaths) {
-      attempted.add(path);
-      try {
-        _dylib = DynamicLibrary.open(path);
-        return _dylib!;
-      } catch (e) {
-        errors.add('$path => $e');
-        // Try next path
-      }
-    }
-
-    final debug = Platform.environment['UNRAR_DEBUG'] == '1';
-    final msg = StringBuffer(
-      'Failed to load native library. Please run "dart build" to build the library.',
-    );
-    if (debug) {
-      msg.writeln();
-      msg.writeln('Attempted paths:');
-      for (final p in attempted) {
-        final exists = File(p).existsSync();
-        msg.writeln('- $p ${exists ? '(exists)' : '(missing)'}');
-      }
-      if (errors.isNotEmpty) {
-        msg.writeln('dlopen errors:');
-        for (final err in errors) {
-          msg.writeln('- $err');
-        }
-      }
-      final envPath = Platform.environment['UNRAR_LIBRARY_PATH'];
-      if (envPath != null) {
-        msg.writeln('UNRAR_LIBRARY_PATH=$envPath');
-      }
-      msg.writeln(
-        'Executable dir: ${File(Platform.resolvedExecutable).parent.path}',
-      );
-      if (Platform.script.isScheme('file')) {
-        msg.writeln(
-          'Script dir: ${File(Platform.script.toFilePath()).parent.path}',
-        );
-      }
-    }
-    throw UnrarException(msg.toString());
-  }
-
-  static String _libraryFileName() {
-    if (Platform.isMacOS) return 'libunrar.dylib';
-    if (Platform.isLinux) return 'libunrar.so';
-    if (Platform.isWindows) return 'unrar.dll';
-    throw UnsupportedError('Unsupported platform: ${Platform.operatingSystem}');
-  }
-
-  static String _join(String base, String name) {
-    if (base.isEmpty) return name;
-    final sep = Platform.pathSeparator;
-    final normalizedBase = base.endsWith(sep)
-        ? base.substring(0, base.length - 1)
-        : base;
-    return '$normalizedBase$sep$name';
-  }
-
-  // FFI function signatures
-  late final Pointer<Void> Function(Pointer<bindings.RAROpenArchiveData>)
-  _rarOpenArchive = _lib
-      .lookupFunction<
-        Pointer<Void> Function(Pointer<bindings.RAROpenArchiveData>),
-        Pointer<Void> Function(Pointer<bindings.RAROpenArchiveData>)
-      >('RAROpenArchive');
-
-  late final int Function(Pointer<Void>) _rarCloseArchive = _lib
-      .lookupFunction<
-        Int32 Function(Pointer<Void>),
-        int Function(Pointer<Void>)
-      >('RARCloseArchive');
-
-  late final int Function(Pointer<Void>, Pointer<bindings.RARHeaderData>)
-  _rarReadHeader = _lib
-      .lookupFunction<
-        Int32 Function(Pointer<Void>, Pointer<bindings.RARHeaderData>),
-        int Function(Pointer<Void>, Pointer<bindings.RARHeaderData>)
-      >('RARReadHeader');
-
-  late final int Function(Pointer<Void>, int, Pointer<Utf8>, Pointer<Utf8>)
-  _rarProcessFile = _lib
-      .lookupFunction<
-        Int32 Function(Pointer<Void>, Int32, Pointer<Utf8>, Pointer<Utf8>),
-        int Function(Pointer<Void>, int, Pointer<Utf8>, Pointer<Utf8>)
-      >('RARProcessFile');
-
-  late final void Function(Pointer<Void>, Pointer<Utf8>) _rarSetPassword = _lib
-      .lookupFunction<
-        Void Function(Pointer<Void>, Pointer<Utf8>),
-        void Function(Pointer<Void>, Pointer<Utf8>)
-      >('RARSetPassword');
   // Constants from dll.hpp
   static const int ERAR_END_ARCHIVE = 10;
   static const int ERAR_NO_MEMORY = 11;
@@ -160,6 +30,9 @@ class UnrarExtractor {
   static const int ERAR_SMALL_BUF = 20;
   static const int ERAR_UNKNOWN = 21;
   static const int ERAR_MISSING_PASSWORD = 22;
+  static const int ERAR_EREFERENCE = 23;
+  static const int ERAR_BAD_PASSWORD = 24;
+  static const int ERAR_LARGE_DICT = 25;
 
   static const int RAR_OM_LIST = 0;
   static const int RAR_OM_EXTRACT = 1;
@@ -169,98 +42,23 @@ class UnrarExtractor {
   static const int RAR_TEST = 1;
   static const int RAR_EXTRACT = 2;
 
-  // RARHeaderDataEx structure size and offsets
+  @Deprecated('Unused; the header struct is defined in the bindings.')
   static const int HEADER_SIZE = 560;
 
   /// Lists all files in a RAR archive.
   ///
+  /// [password] is needed for archives with encrypted file names.
+  ///
   /// Returns a list of [ArchiveEntry] objects representing each file.
   /// Throws [UnrarException] if the archive cannot be opened or read.
-  List<ArchiveEntry> listFiles(String archivePath) {
+  List<ArchiveEntry> listFiles(String archivePath, {String? password}) {
     final entries = <ArchiveEntry>[];
-    final archiveData = calloc<bindings.RAROpenArchiveData>();
-
-    try {
-      final archiveNamePtr = archivePath.toNativeUtf8();
-      try {
-        archiveData.ref.ArcName = archiveNamePtr.cast();
-        archiveData.ref.OpenMode = bindings.RAR_OM_LIST;
-        archiveData.ref.CmtBuf = nullptr;
-        archiveData.ref.CmtBufSize = 0;
-
-        final handle = _rarOpenArchive(archiveData);
-        if (archiveData.ref.OpenResult != bindings.ERAR_SUCCESS) {
-          throw UnrarException(
-            _getErrorMessage(archiveData.ref.OpenResult),
-            archiveData.ref.OpenResult,
-          );
-        }
-
-        try {
-          final headerData = calloc<bindings.RARHeaderData>();
-          try {
-            while (true) {
-              final result = _rarReadHeader(handle, headerData);
-              if (result == bindings.ERAR_END_ARCHIVE) break;
-              if (result != bindings.ERAR_SUCCESS) {
-                throw UnrarException(_getErrorMessage(result), result);
-              }
-
-              final fileNameChars = <int>[];
-              for (var i = 0; i < 260; i++) {
-                final char = headerData.ref.FileName[i];
-                if (char == 0) break;
-                fileNameChars.add(char);
-              }
-              final fileNameStr = String.fromCharCodes(fileNameChars);
-              final isDirectory =
-                  (headerData.ref.Flags & bindings.RHDF_DIRECTORY) != 0;
-
-              final unixTime = headerData.ref.FileTime;
-              final modTime = DateTime.fromMillisecondsSinceEpoch(
-                unixTime * 1000,
-                isUtc: true,
-              );
-
-              entries.add(
-                ArchiveEntry(
-                  name: fileNameStr,
-                  size: headerData.ref.UnpSize,
-                  packedSize: headerData.ref.PackSize,
-                  crc: headerData.ref.FileCRC,
-                  attributes: headerData.ref.FileAttr,
-                  modificationTime: modTime,
-                  isDirectory: isDirectory,
-                ),
-              );
-
-              // Skip to next file
-              final processResult = _rarProcessFile(
-                handle,
-                bindings.RAR_SKIP,
-                nullptr,
-                nullptr,
-              );
-              if (processResult != bindings.ERAR_SUCCESS) {
-                throw UnrarException(
-                  _getErrorMessage(processResult),
-                  processResult,
-                );
-              }
-            }
-          } finally {
-            calloc.free(headerData);
-          }
-        } finally {
-          _rarCloseArchive(handle);
-        }
-      } finally {
-        calloc.free(archiveNamePtr);
+    _Archive.use(archivePath, bindings.RAR_OM_LIST, password, (archive) {
+      while (archive.readHeader()) {
+        entries.add(archive.entry);
+        archive.process(bindings.RAR_SKIP);
       }
-    } finally {
-      calloc.free(archiveData);
-    }
-
+    });
     return entries;
   }
 
@@ -272,76 +70,21 @@ class UnrarExtractor {
   ///
   /// Throws [UnrarException] if extraction fails.
   void extractAll(String archivePath, String outputPath, {String? password}) {
-    final archiveData = calloc<bindings.RAROpenArchiveData>();
-
-    try {
-      final archiveNamePtr = archivePath.toNativeUtf8();
-      try {
-        archiveData.ref.ArcName = archiveNamePtr.cast();
-        archiveData.ref.OpenMode = bindings.RAR_OM_EXTRACT;
-        archiveData.ref.CmtBuf = nullptr;
-        archiveData.ref.CmtBufSize = 0;
-
-        final handle = _rarOpenArchive(archiveData);
-        if (archiveData.ref.OpenResult != bindings.ERAR_SUCCESS) {
-          throw UnrarException(
-            _getErrorMessage(archiveData.ref.OpenResult),
-            archiveData.ref.OpenResult,
-          );
-        }
-
-        try {
-          if (password != null) {
-            final passwordPtr = password.toNativeUtf8();
-            try {
-              _rarSetPassword(handle, passwordPtr);
-            } finally {
-              calloc.free(passwordPtr);
-            }
-          }
-
-          final headerData = calloc<bindings.RARHeaderData>();
-          final destPathPtr = outputPath.toNativeUtf8();
-          try {
-            while (true) {
-              final result = _rarReadHeader(handle, headerData);
-              if (result == bindings.ERAR_END_ARCHIVE) break;
-              if (result != bindings.ERAR_SUCCESS) {
-                throw UnrarException(_getErrorMessage(result), result);
-              }
-
-              final processResult = _rarProcessFile(
-                handle,
-                bindings.RAR_EXTRACT,
-                destPathPtr,
-                nullptr,
-              );
-              if (processResult != bindings.ERAR_SUCCESS) {
-                throw UnrarException(
-                  _getErrorMessage(processResult),
-                  processResult,
-                );
-              }
-            }
-          } finally {
-            calloc.free(destPathPtr);
-            calloc.free(headerData);
-          }
-        } finally {
-          _rarCloseArchive(handle);
-        }
-      } finally {
-        calloc.free(archiveNamePtr);
+    _Archive.use(archivePath, bindings.RAR_OM_EXTRACT, password, (archive) {
+      final destPath = archive.wide(outputPath);
+      while (archive.readHeader()) {
+        archive.process(bindings.RAR_EXTRACT, destPath: destPath);
       }
-    } finally {
-      calloc.free(archiveData);
-    }
+    });
   }
 
   /// Extracts a single file from a RAR archive and returns its contents.
   ///
+  /// The file is decompressed straight into memory; nothing is written to
+  /// disk.
+  ///
   /// [archivePath]: Path to the RAR archive file.
-  /// [fileName]: Name of the file to extract from the archive.
+  /// [fileName]: Name of the file to extract, as reported by [listFiles].
   /// [password]: Optional password for encrypted archives.
   ///
   /// Returns the file contents as a [Uint8List].
@@ -351,113 +94,24 @@ class UnrarExtractor {
     String fileName, {
     String? password,
   }) {
-    final tempDir = Directory.systemTemp.createTempSync('unrar_');
-    try {
-      final tempOutputPath = tempDir.path;
-
-      final archiveData = calloc<bindings.RAROpenArchiveData>();
-      try {
-        final archiveNamePtr = archivePath.toNativeUtf8();
-        try {
-          archiveData.ref.ArcName = archiveNamePtr.cast();
-          archiveData.ref.OpenMode = bindings.RAR_OM_EXTRACT;
-          archiveData.ref.CmtBuf = nullptr;
-          archiveData.ref.CmtBufSize = 0;
-
-          final handle = _rarOpenArchive(archiveData);
-          if (archiveData.ref.OpenResult != bindings.ERAR_SUCCESS) {
-            throw UnrarException(
-              _getErrorMessage(archiveData.ref.OpenResult),
-              archiveData.ref.OpenResult,
-            );
-          }
-
-          try {
-            if (password != null) {
-              final passwordPtr = password.toNativeUtf8();
-              try {
-                _rarSetPassword(handle, passwordPtr);
-              } finally {
-                calloc.free(passwordPtr);
-              }
-            }
-
-            final headerData = calloc<bindings.RARHeaderData>();
-            final destPathPtr = tempOutputPath.toNativeUtf8();
-            try {
-              var found = false;
-              while (true) {
-                final result = _rarReadHeader(handle, headerData);
-                if (result == bindings.ERAR_END_ARCHIVE) break;
-                if (result != bindings.ERAR_SUCCESS) {
-                  throw UnrarException(_getErrorMessage(result), result);
-                }
-
-                final fileNameChars = <int>[];
-                for (var i = 0; i < 260; i++) {
-                  final char = headerData.ref.FileName[i];
-                  if (char == 0) break;
-                  fileNameChars.add(char);
-                }
-                final currentFileName = String.fromCharCodes(fileNameChars);
-
-                if (currentFileName == fileName) {
-                  found = true;
-                  final processResult = _rarProcessFile(
-                    handle,
-                    bindings.RAR_EXTRACT,
-                    destPathPtr,
-                    nullptr,
-                  );
-                  if (processResult != bindings.ERAR_SUCCESS) {
-                    throw UnrarException(
-                      _getErrorMessage(processResult),
-                      processResult,
-                    );
-                  }
-                  break;
-                } else {
-                  final processResult = _rarProcessFile(
-                    handle,
-                    bindings.RAR_SKIP,
-                    nullptr,
-                    nullptr,
-                  );
-                  if (processResult != bindings.ERAR_SUCCESS) {
-                    throw UnrarException(
-                      _getErrorMessage(processResult),
-                      processResult,
-                    );
-                  }
-                }
-              }
-
-              if (!found) {
-                throw UnrarException('File not found in archive: $fileName');
-              }
-
-              final extractedFile = File('$tempOutputPath/$fileName');
-              if (!extractedFile.existsSync()) {
-                throw UnrarException('Failed to extract file: $fileName');
-              }
-
-              return extractedFile.readAsBytesSync();
-            } finally {
-              calloc.free(destPathPtr);
-              calloc.free(headerData);
-            }
-          } finally {
-            _rarCloseArchive(handle);
-          }
-        } finally {
-          calloc.free(archiveNamePtr);
+    Uint8List? data;
+    _Archive.use(archivePath, bindings.RAR_OM_EXTRACT, password, (archive) {
+      while (archive.readHeader()) {
+        if (archive.entry.name != fileName) {
+          archive.process(bindings.RAR_SKIP);
+          continue;
         }
-      } finally {
-        calloc.free(archiveData);
+        final builder = BytesBuilder(copy: false);
+        // RAR_TEST decompresses and verifies the file without writing it,
+        // handing the data to the callback as UCM_PROCESSDATA.
+        archive.onData = builder.add;
+        archive.process(bindings.RAR_TEST);
+        data = builder.takeBytes();
+        return;
       }
-    } finally {
-      tempDir.deleteSync(recursive: true);
-    }
+    });
+    return data ??
+        (throw UnrarException('File not found in archive: $fileName'));
   }
 
   /// Tests a RAR archive for integrity.
@@ -465,97 +119,220 @@ class UnrarExtractor {
   /// Returns true if the archive is valid and can be extracted.
   /// Throws [UnrarException] if the archive is corrupted or cannot be opened.
   bool testArchive(String archivePath, {String? password}) {
-    final archiveData = calloc<bindings.RAROpenArchiveData>();
-
-    try {
-      final archiveNamePtr = archivePath.toNativeUtf8();
-      try {
-        archiveData.ref.ArcName = archiveNamePtr.cast();
-        archiveData.ref.OpenMode = bindings.RAR_OM_EXTRACT;
-        archiveData.ref.CmtBuf = nullptr;
-        archiveData.ref.CmtBufSize = 0;
-
-        final handle = _rarOpenArchive(archiveData);
-        if (archiveData.ref.OpenResult != bindings.ERAR_SUCCESS) {
-          throw UnrarException(
-            _getErrorMessage(archiveData.ref.OpenResult),
-            archiveData.ref.OpenResult,
-          );
-        }
-
-        try {
-          if (password != null) {
-            final passwordPtr = password.toNativeUtf8();
-            try {
-              _rarSetPassword(handle, passwordPtr);
-            } finally {
-              calloc.free(passwordPtr);
-            }
-          }
-
-          final headerData = calloc<bindings.RARHeaderData>();
-          try {
-            while (true) {
-              final result = _rarReadHeader(handle, headerData);
-              if (result == bindings.ERAR_END_ARCHIVE) break;
-              if (result != bindings.ERAR_SUCCESS) {
-                throw UnrarException(_getErrorMessage(result), result);
-              }
-
-              final processResult = _rarProcessFile(
-                handle,
-                bindings.RAR_TEST,
-                nullptr,
-                nullptr,
-              );
-              if (processResult != bindings.ERAR_SUCCESS) {
-                throw UnrarException(
-                  _getErrorMessage(processResult),
-                  processResult,
-                );
-              }
-            }
-          } finally {
-            calloc.free(headerData);
-          }
-        } finally {
-          _rarCloseArchive(handle);
-        }
-      } finally {
-        calloc.free(archiveNamePtr);
+    _Archive.use(archivePath, bindings.RAR_OM_EXTRACT, password, (archive) {
+      while (archive.readHeader()) {
+        archive.process(bindings.RAR_TEST);
       }
+    });
+    return true;
+  }
+}
+
+/// An open archive handle together with the native memory it uses.
+final class _Archive {
+  _Archive._(this._password);
+
+  /// Opens [path], runs [body] and always closes the archive afterwards.
+  static void use(
+    String path,
+    int openMode,
+    String? password,
+    void Function(_Archive archive) body,
+  ) {
+    final archive = _Archive._(password);
+    try {
+      archive._open(path, openMode);
+      body(archive);
     } finally {
-      calloc.free(archiveData);
+      archive._close();
+    }
+  }
+
+  /// Size of unrar's FileNameEx buffer, in characters (MAXPATHSIZE).
+  static const int _maxPathSize = 0x10000;
+
+  final String? _password;
+  final Arena _arena = Arena();
+  late final NativeCallable<_UnrarCallback> _callback =
+      NativeCallable<_UnrarCallback>.isolateLocal(
+        _onCallback,
+        exceptionalReturn: -1,
+      );
+  late final Pointer<bindings.RARHeaderDataEx> _header;
+  Pointer<Void> _handle = nullptr;
+
+  /// Receives decompressed data during [bindings.RAR_TEST] and
+  /// [bindings.RAR_EXTRACT].
+  void Function(Uint8List chunk)? onData;
+
+  void _open(String path, int openMode) {
+    final openData = _arena<bindings.RAROpenArchiveDataEx>();
+    // Pass the name as wchar_t so non-ASCII paths don't depend on the C locale.
+    openData.ref.ArcNameW = wide(path);
+    openData.ref.OpenMode = openMode;
+    // The password callback must be installed at open time: archives with
+    // encrypted headers ask for it while opening.
+    openData.ref.Callback = _callback.nativeFunction;
+
+    _handle = bindings.RAROpenArchiveEx(openData);
+    final result = openData.ref.OpenResult;
+    if (result != bindings.ERAR_SUCCESS || _handle == nullptr) {
+      _handle = nullptr;
+      throw UnrarException(_errorMessage(result), result);
     }
 
+    _header = _arena<bindings.RARHeaderDataEx>();
+    _header.ref.FileNameEx = _arena<WChar>(_maxPathSize);
+    _header.ref.FileNameExSize = _maxPathSize;
+  }
+
+  void _close() {
+    if (_handle != nullptr) bindings.RARCloseArchive(_handle);
+    _handle = nullptr;
+    _callback.close();
+    _arena.releaseAll();
+  }
+
+  /// Reads the next file header. Returns false at the end of the archive.
+  bool readHeader() {
+    final result = bindings.RARReadHeaderEx(_handle, _header);
+    if (result == bindings.ERAR_END_ARCHIVE) return false;
+    _check(result);
+    _entry = null;
     return true;
   }
 
-  String _getErrorMessage(int errorCode) {
+  /// Skips, tests or extracts the file whose header was last read.
+  void process(int operation, {Pointer<WChar>? destPath}) {
+    try {
+      _check(
+        bindings.RARProcessFileW(
+          _handle,
+          operation,
+          destPath ?? nullptr,
+          nullptr,
+        ),
+      );
+    } finally {
+      onData = null;
+    }
+  }
+
+  ArchiveEntry? _entry;
+
+  /// The entry described by the header last read with [readHeader].
+  ArchiveEntry get entry => _entry ??= _readEntry(_header.ref);
+
+  /// Copies [value] into a NUL-terminated wchar_t string owned by this
+  /// archive.
+  Pointer<WChar> wide(String value) {
+    // wchar_t is UTF-16 on Windows and UTF-32 everywhere else.
+    final units = sizeOf<WChar>() == 2 ? value.codeUnits : value.runes.toList();
+    final pointer = _arena<WChar>(units.length + 1);
+    for (var i = 0; i < units.length; i++) {
+      pointer[i] = units[i];
+    }
+    pointer[units.length] = 0;
+    return pointer;
+  }
+
+  static String _fromWide(Pointer<WChar> pointer, int maxLength) {
+    final units = <int>[];
+    for (var i = 0; i < maxLength; i++) {
+      final unit = pointer[i];
+      if (unit == 0) break;
+      units.add(unit);
+    }
+    return String.fromCharCodes(units);
+  }
+
+  static ArchiveEntry _readEntry(bindings.RARHeaderDataEx header) {
+    // MtimeLow/High is a Windows FILETIME: 100ns ticks since 1601-01-01 UTC.
+    // (FileTime is MS-DOS packed local time, not a Unix timestamp.)
+    const fileTimeToUnixEpochMicros = 11644473600000000;
+    final fileTime = (header.MtimeHigh << 32) | header.MtimeLow;
+
+    return ArchiveEntry(
+      name: _fromWide(header.FileNameEx, header.FileNameExSize),
+      size: (header.UnpSizeHigh << 32) | header.UnpSize,
+      packedSize: (header.PackSizeHigh << 32) | header.PackSize,
+      crc: header.FileCRC,
+      attributes: header.FileAttr,
+      modificationTime: DateTime.fromMicrosecondsSinceEpoch(
+        fileTime ~/ 10 - fileTimeToUnixEpochMicros,
+        isUtc: true,
+      ),
+      isDirectory: (header.Flags & bindings.RHDF_DIRECTORY) != 0,
+    );
+  }
+
+  int _onCallback(int msg, int userData, int p1, int p2) {
+    switch (msg) {
+      case 1: // UCM_PROCESSDATA: p1 = data, p2 = length.
+        onData?.call(
+          Uint8List.fromList(Pointer<Uint8>.fromAddress(p1).asTypedList(p2)),
+        );
+        return 1;
+      case 4: // UCM_NEEDPASSWORDW: p1 = wchar_t buffer, p2 = its length.
+        final password = _password;
+        if (password == null) return -1;
+        final buffer = Pointer<WChar>.fromAddress(p1);
+        final units = sizeOf<WChar>() == 2
+            ? password.codeUnits
+            : password.runes.toList();
+        final length = units.length < p2 ? units.length : p2 - 1;
+        for (var i = 0; i < length; i++) {
+          buffer[i] = units[i];
+        }
+        buffer[length] = 0;
+        return 1;
+      case 0: // UCM_CHANGEVOLUME
+      case 3: // UCM_CHANGEVOLUMEW: p2 = RAR_VOL_ASK or RAR_VOL_NOTIFY.
+        // Continue when the next volume exists; abort when it's missing.
+        return p2 == bindings.RAR_VOL_NOTIFY ? 1 : -1;
+      default:
+        // UCM_NEEDPASSWORD (ANSI fallback) and UCM_LARGEDICT: decline.
+        return -1;
+    }
+  }
+
+  static void _check(int result) {
+    if (result != bindings.ERAR_SUCCESS) {
+      throw UnrarException(_errorMessage(result), result);
+    }
+  }
+
+  static String _errorMessage(int errorCode) {
     switch (errorCode) {
-      case ERAR_NO_MEMORY:
+      case bindings.ERAR_NO_MEMORY:
         return 'Not enough memory';
-      case ERAR_BAD_DATA:
+      case bindings.ERAR_BAD_DATA:
         return 'Archive header or data is broken';
-      case ERAR_BAD_ARCHIVE:
+      case bindings.ERAR_BAD_ARCHIVE:
         return 'File is not a valid RAR archive';
-      case ERAR_UNKNOWN_FORMAT:
+      case bindings.ERAR_UNKNOWN_FORMAT:
         return 'Unknown archive format';
-      case ERAR_EOPEN:
+      case bindings.ERAR_EOPEN:
         return 'Cannot open file';
-      case ERAR_ECREATE:
+      case bindings.ERAR_ECREATE:
         return 'Cannot create file';
-      case ERAR_ECLOSE:
+      case bindings.ERAR_ECLOSE:
         return 'Cannot close file';
-      case ERAR_EREAD:
+      case bindings.ERAR_EREAD:
         return 'Read error';
-      case ERAR_EWRITE:
+      case bindings.ERAR_EWRITE:
         return 'Write error';
-      case ERAR_SMALL_BUF:
+      case bindings.ERAR_SMALL_BUF:
         return 'Buffer too small';
-      case ERAR_MISSING_PASSWORD:
+      case bindings.ERAR_MISSING_PASSWORD:
         return 'Password required';
-      case ERAR_UNKNOWN:
+      case bindings.ERAR_EREFERENCE:
+        return 'Cannot extract a file reference without its source';
+      case bindings.ERAR_BAD_PASSWORD:
+        return 'Incorrect password';
+      case bindings.ERAR_LARGE_DICT:
+        return 'Dictionary size exceeds the allowed limit';
+      case bindings.ERAR_UNKNOWN:
       default:
         return 'Unknown error';
     }

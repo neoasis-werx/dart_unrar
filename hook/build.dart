@@ -1,101 +1,114 @@
-import 'dart:io';
+import 'package:code_assets/code_assets.dart';
 import 'package:hooks/hooks.dart';
 import 'package:logging/logging.dart';
 import 'package:native_toolchain_c/native_toolchain_c.dart';
 
+/// Sources from the `lib` target of `third_party/unrar/makefile`
+/// (OBJECTS + LIB_OBJ).
+const _sources = [
+  'rar.cpp',
+  'strlist.cpp',
+  'strfn.cpp',
+  'pathfn.cpp',
+  'smallfn.cpp',
+  'global.cpp',
+  'file.cpp',
+  'filefn.cpp',
+  'filcreat.cpp',
+  'archive.cpp',
+  'arcread.cpp',
+  'unicode.cpp',
+  'system.cpp',
+  'crypt.cpp',
+  'crc.cpp',
+  'rawread.cpp',
+  'encname.cpp',
+  'resource.cpp',
+  'match.cpp',
+  'timefn.cpp',
+  'rdwrfn.cpp',
+  'consio.cpp',
+  'options.cpp',
+  'errhnd.cpp',
+  'rarvm.cpp',
+  'secpassword.cpp',
+  'rijndael.cpp',
+  'getbits.cpp',
+  'sha1.cpp',
+  'sha256.cpp',
+  'blake2s.cpp',
+  'hash.cpp',
+  'extinfo.cpp',
+  'extract.cpp',
+  'volume.cpp',
+  'list.cpp',
+  'find.cpp',
+  'unpack.cpp',
+  'headers.cpp',
+  'threadpool.cpp',
+  'rs16.cpp',
+  'cmddata.cpp',
+  'ui.cpp',
+  'largepage.cpp',
+  'filestr.cpp',
+  'scantree.cpp',
+  'dll.cpp',
+  'qopen.cpp',
+];
+
+/// Additional sources that UnRARDll.vcxproj compiles on Windows only.
+const _windowsSources = ['isnt.cpp', 'motw.cpp'];
+
 void main(List<String> args) async {
   await build(args, (input, output) async {
-    final packageName = input.packageName;
+    if (!input.config.buildCodeAssets) return;
 
-    // TODO: Dynamically get source files from the directory
-    // Get all C++ source files from third_party/unrar directory
-    final sources = [
-      'third_party/unrar/rar.cpp',
-      'third_party/unrar/strlist.cpp',
-      'third_party/unrar/strfn.cpp',
-      'third_party/unrar/pathfn.cpp',
-      'third_party/unrar/smallfn.cpp',
-      'third_party/unrar/global.cpp',
-      'third_party/unrar/file.cpp',
-      'third_party/unrar/filefn.cpp',
-      'third_party/unrar/filcreat.cpp',
-      'third_party/unrar/archive.cpp',
-      'third_party/unrar/arcread.cpp',
-      'third_party/unrar/unicode.cpp',
-      'third_party/unrar/system.cpp',
-      'third_party/unrar/crypt.cpp',
-      'third_party/unrar/crc.cpp',
-      'third_party/unrar/rawread.cpp',
-      'third_party/unrar/encname.cpp',
-      'third_party/unrar/resource.cpp',
-      'third_party/unrar/match.cpp',
-      'third_party/unrar/timefn.cpp',
-      'third_party/unrar/rdwrfn.cpp',
-      'third_party/unrar/consio.cpp',
-      'third_party/unrar/options.cpp',
-      'third_party/unrar/errhnd.cpp',
-      'third_party/unrar/rarvm.cpp',
-      'third_party/unrar/secpassword.cpp',
-      'third_party/unrar/rijndael.cpp',
-      'third_party/unrar/getbits.cpp',
-      'third_party/unrar/sha1.cpp',
-      'third_party/unrar/sha256.cpp',
-      'third_party/unrar/blake2s.cpp',
-      'third_party/unrar/hash.cpp',
-      'third_party/unrar/extinfo.cpp',
-      'third_party/unrar/extract.cpp',
-      'third_party/unrar/volume.cpp',
-      'third_party/unrar/list.cpp',
-      'third_party/unrar/find.cpp',
-      'third_party/unrar/unpack.cpp',
-      'third_party/unrar/headers.cpp',
-      'third_party/unrar/threadpool.cpp',
-      'third_party/unrar/rs16.cpp',
-      'third_party/unrar/cmddata.cpp',
-      'third_party/unrar/ui.cpp',
-      'third_party/unrar/filestr.cpp',
-      'third_party/unrar/scantree.cpp',
-      'third_party/unrar/qopen.cpp',
-      'third_party/unrar/largepage.cpp',
-      'third_party/unrar/dll.cpp',
-    ];
-
-    final flags = [
-      // Suppress dangling-else warnings
-      '-Wno-dangling-else',
-      // Suppress switch warnings for unhandled enum values
-      '-Wno-switch',
-      // Define RARDLL to build as a library
-      '-DRARDLL',
-      // Use C++11 standard which is required for the code
-      '-std=c++11',
-      // Add defines from makefile
-      '-D_FILE_OFFSET_BITS=64',
-      '-D_LARGEFILE_SOURCE',
-      '-DRAR_SMP',
-      // Add pthread for threading support
-      '-pthread',
-    ];
-
-    // Platform-specific flags
-    if (Platform.isLinux) {
-      // On Linux: link GNU libstdc++ and optionally static link runtime
-      flags.addAll([
-        '-lstdc++',
-        '-static-libstdc++',
-        '-static-libgcc',
-      ]);
-    } else if (Platform.isMacOS) {
-      // On macOS: explicitly link libc++ (clang's default C++ library)
-      flags.add('-lc++');
-    }
-    // On Windows: link the appropriate runtime via native_toolchain_c defaults
+    // Use the *target* OS, not the host: Flutter cross-compiles for Android
+    // and iOS from macOS/Linux/Windows hosts.
+    final targetOS = input.config.code.targetOS;
+    final isWindows = targetOS == OS.windows;
 
     final cBuilder = CBuilder.library(
-      name: packageName,
-      assetName: '$packageName.dart',
-      sources: sources,
-      flags: flags,
+      name: input.packageName,
+      // Must match the `@DefaultAsset` in lib/src/unrar_bindings.dart.
+      assetName: 'unrar.dart',
+      sources: [
+        for (final source in [..._sources, if (isWindows) ..._windowsSources])
+          'third_party/unrar/$source',
+        // dll.hpp has no dllexport annotations; upstream exports via dll.def.
+        if (isWindows) 'src/windows_exports.cpp',
+      ],
+      // Compile as C++ and link the right C++ runtime for each target.
+      language: Language.cpp,
+      // MSVC has no C++11 mode; its default standard is newer anyway.
+      std: isWindows ? null : 'c++11',
+      // Statically link libc++ so apps don't have to ship libc++_shared.so.
+      cppLinkStdLib: targetOS == OS.android ? 'c++_static' : null,
+      defines: {
+        'RARDLL': null,
+        'RAR_SMP': null,
+        if (!isWindows) ...{
+          '_FILE_OFFSET_BITS': '64',
+          '_LARGEFILE_SOURCE': null,
+        },
+      },
+      flags: [
+        if (!isWindows) ...[
+          '-pthread',
+          '-Wno-logical-op-parentheses',
+          '-Wno-switch',
+          '-Wno-dangling-else',
+        ],
+      ],
+      libraries: [
+        if (isWindows) ...[
+          'advapi32',
+          'ole32',
+          'oleaut32',
+          'shell32',
+          'user32',
+        ],
+      ],
     );
 
     await cBuilder.run(

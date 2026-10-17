@@ -1,6 +1,5 @@
 /// Represents a single entry (file) in a RAR archive.
 class ArchiveEntry {
-
   ArchiveEntry({
     required this.name,
     required this.size,
@@ -10,6 +9,7 @@ class ArchiveEntry {
     required this.modificationTime,
     required this.isDirectory,
   });
+
   /// The name of the file in the archive.
   final String name;
 
