@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 import 'unrar_exception.dart';
 import 'archive_entry.dart';
+import 'archive_info.dart';
 import 'unrar_bindings.dart' as bindings;
 
 /// Native signature of `UNRARCALLBACK` from dll.hpp.
@@ -114,6 +115,74 @@ class UnrarExtractor {
         (throw UnrarException('File not found in archive: $fileName'));
   }
 
+  /// Extracts a single file from a RAR archive directly into memory.
+  ///
+  /// Alias for [extractFile] retained for compatibility with existing callers.
+  Uint8List extractFileToMemory(
+    String archivePath,
+    String fileName, {
+    String? password,
+  }) =>
+      extractFile(archivePath, fileName, password: password);
+
+  /// Extracts all files from a RAR archive directly into memory.
+  ///
+  /// Directories are skipped; returns a map of entry names to file bytes.
+  Map<String, Uint8List> extractAllToMemory(
+    String archivePath, {
+    String? password,
+  }) {
+    final results = <String, Uint8List>{};
+    _Archive.use(archivePath, bindings.RAR_OM_EXTRACT, password, (archive) {
+      while (archive.readHeader()) {
+        final entry = archive.entry;
+        if (entry.isDirectory) {
+          archive.process(bindings.RAR_SKIP);
+          continue;
+        }
+        final builder = BytesBuilder(copy: false);
+        archive.onData = builder.add;
+        archive.process(bindings.RAR_TEST);
+        results[entry.name] = builder.takeBytes();
+      }
+    });
+    return results;
+  }
+
+  /// Returns archive-level metadata decoded from `RAROpenArchiveDataEx.Flags`.
+  ArchiveInfo archiveInfo(String archivePath, {String? password}) {
+    final archive = _Archive._(password);
+    try {
+      final openData = archive._arena<bindings.RAROpenArchiveDataEx>();
+      openData.ref.ArcNameW = archive.wide(archivePath);
+      openData.ref.OpenMode = bindings.RAR_OM_LIST;
+      openData.ref.Callback = archive._callback.nativeFunction;
+
+      archive._handle = bindings.RAROpenArchiveEx(openData);
+      final result = openData.ref.OpenResult;
+      final flags = openData.ref.Flags;
+      if (result == bindings.ERAR_MISSING_PASSWORD) {
+        return ArchiveInfo(
+          isVolume: (flags & bindings.ROADF_VOLUME) != 0,
+          hasComment: (flags & bindings.ROADF_COMMENT) != 0,
+          isSolid: (flags & bindings.ROADF_SOLID) != 0,
+          hasEncryptedHeaders: true,
+          isFirstVolume: (flags & bindings.ROADF_FIRSTVOLUME) != 0,
+          isLocked: (flags & bindings.ROADF_LOCK) != 0,
+          hasSigned: (flags & bindings.ROADF_SIGNED) != 0,
+          hasRecovery: (flags & bindings.ROADF_RECOVERY) != 0,
+        );
+      }
+      if (result != bindings.ERAR_SUCCESS || archive._handle == nullptr) {
+        archive._handle = nullptr;
+        throw UnrarException(_Archive._errorMessage(result), result);
+      }
+      return ArchiveInfo.fromFlags(flags);
+    } finally {
+      archive._close();
+    }
+  }
+
   /// Tests a RAR archive for integrity.
   ///
   /// Returns true if the archive is valid and can be extracted.
@@ -160,6 +229,7 @@ final class _Archive {
       );
   late final Pointer<bindings.RARHeaderDataEx> _header;
   Pointer<Void> _handle = nullptr;
+  int openFlags = 0;
 
   /// Receives decompressed data during [bindings.RAR_TEST] and
   /// [bindings.RAR_EXTRACT].
@@ -181,6 +251,7 @@ final class _Archive {
       throw UnrarException(_errorMessage(result), result);
     }
 
+    openFlags = openData.ref.Flags;
     _header = _arena<bindings.RARHeaderDataEx>();
     _header.ref.FileNameEx = _arena<WChar>(_maxPathSize);
     _header.ref.FileNameExSize = _maxPathSize;
@@ -263,6 +334,11 @@ final class _Archive {
         isUtc: true,
       ),
       isDirectory: (header.Flags & bindings.RHDF_DIRECTORY) != 0,
+      isEncrypted: (header.Flags & bindings.RHDF_ENCRYPTED) != 0,
+      isSplitBefore: (header.Flags & bindings.RHDF_SPLITBEFORE) != 0,
+      isSplitAfter: (header.Flags & bindings.RHDF_SPLITAFTER) != 0,
+      isSolid: (header.Flags & bindings.RHDF_SOLID) != 0,
+      hashType: header.HashType,
     );
   }
 
